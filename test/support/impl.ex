@@ -121,6 +121,10 @@ defmodule Ham.Test.Impl do
 
   def foo_guarded(_arg), do: [1]
 
+  def foo_unconstrained_var([elem]), do: {:ok, elem}
+
+  def foo_recursive_var(deep_list), do: List.flatten(deep_list)
+
   def map_type_with_underscore, do: %{method: "GET"}
 
   def record_type, do: {:person, "name", 1}

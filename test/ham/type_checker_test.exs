@@ -1282,6 +1282,24 @@ defmodule Ham.TypeCheckerTest do
     test "fail" do
       assert_fail(:foo_guarded, [1], 1)
     end
+
+    test "pass with a variable without a constraint" do
+      assert_pass(:foo_unconstrained_var, [[:a]], {:ok, :a})
+    end
+
+    test "fail with a variable without a constraint" do
+      assert_fail(:foo_unconstrained_var, [:a], {:ok, :a})
+      assert_fail(:foo_unconstrained_var, [[:a]], :a)
+    end
+
+    test "pass with a variable in its own constraint" do
+      assert_pass(:foo_recursive_var, [[1, [2, [3]]]], [1, 2, 3])
+    end
+
+    test "fail with a variable in its own constraint" do
+      assert_fail(:foo_recursive_var, [{1, 2}], [1, 2])
+      assert_fail(:foo_recursive_var, [[1, [2]]], {1, 2})
+    end
   end
 
   describe "module with multiple behaviours" do

@@ -121,11 +121,12 @@ defmodule Ham.TypeChecker do
     end)
   end
 
-  defp guards_to_annotated_types({:type, _, :fun, _} = typespec), do: typespec
+  defp guards_to_annotated_types({:type, _, :fun, _} = typespec) do
+    annotate_vars(typespec, %{})
+  end
 
   defp guards_to_annotated_types(
-         {:type, _, :bounded_fun,
-          [{:type, _, :fun, [{:type, _, :product, args}, return_value]}, constraints]}
+         {:type, _, :bounded_fun, [{:type, _, :fun, _} = typespec, constraints]}
        ) do
     type_lookup_map =
       constraints
@@ -135,26 +136,27 @@ defmodule Ham.TypeChecker do
       end)
       |> Enum.into(%{})
 
-    new_args =
-      Enum.map(
-        args,
-        &annotate_vars(&1, type_lookup_map)
-      )
-
-    new_return_value = annotate_vars(return_value, type_lookup_map)
-
-    {:type, 0, :fun, [{:type, 0, :product, new_args}, new_return_value]}
+    annotate_vars(typespec, type_lookup_map)
   end
 
   defp annotate_vars(type, type_lookup_map) do
     Utils.type_map(type, fn
       {:var, _, var_name} ->
-        type_for_var = Map.fetch!(type_lookup_map, var_name)
-        {:ann_type, 0, [{:var, 0, var_name}, type_for_var]}
+        {:ann_type, 0, [{:var, 0, var_name}, type_for_var(var_name, type_lookup_map)]}
 
       other ->
         other
     end)
+  end
+
+  # Variables without a constraint, like `elem` in `when elem: var`, can be any type.
+  # So can a variable inside its own constraint, like `list` in `when list: [integer | list]`,
+  # because it can't be expanded forever.
+  defp type_for_var(var_name, type_lookup_map) do
+    case Map.pop(type_lookup_map, var_name) do
+      {nil, _} -> {:type, 0, :any, []}
+      {type, type_lookup_map} -> annotate_vars(type, type_lookup_map)
+    end
   end
 
   defp fetch_behaviours_typespecs(behaviours, function_name, arity) do

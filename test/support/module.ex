@@ -245,6 +245,13 @@ defmodule Ham.Test.TestModule do
   @spec foo_guarded(arg) :: [arg] when arg: integer
   def foo_guarded(_arg), do: [1]
 
+  @spec foo_unconstrained_var([elem]) :: {:ok, elem} when elem: var
+  def foo_unconstrained_var([elem]), do: {:ok, elem}
+
+  @spec foo_recursive_var(deep_list) :: [elem]
+        when deep_list: [elem | deep_list], elem: var
+  def foo_recursive_var(deep_list), do: List.flatten(deep_list)
+
   def nospec_fun, do: :ok
 
   @spec map_type_with_underscore() :: :test.req()
