@@ -15,7 +15,7 @@ defmodule Ham.Test.TestModule do
   @spec foo_pid :: pid
   def foo_pid, do: self()
   @spec foo_port :: port
-  def foo_port, do: :gen_tcp.listen(0, []) |> elem(1)
+  def foo_port, do: hd(Port.list())
   @spec foo_reference :: reference
   def foo_reference, do: make_ref()
   @spec foo_struct :: struct
@@ -55,6 +55,8 @@ defmodule Ham.Test.TestModule do
   def foo_bitstring_unit_literal, do: <<1::size(9)>>
   @spec foo_bitstring_size_unit_literal :: <<_::2, _::_*3>>
   def foo_bitstring_size_unit_literal, do: <<1::8>>
+  @spec foo_binary_size_unit_literal :: <<_::16, _::_*8>>
+  def foo_binary_size_unit_literal, do: "ab"
   @spec foo_nullary_function_literal :: (-> :ok)
   def foo_nullary_function_literal, do: fn -> nil end
   @spec foo_binary_function_literal :: (:a, :b -> :ok)
@@ -67,6 +69,10 @@ defmodule Ham.Test.TestModule do
   def foo_neg_integer_literal, do: -1
   @spec foo_integer_range_literal :: 1..10
   def foo_integer_range_literal, do: 2
+  @spec foo_neg_integer_range_literal :: -10..-5
+  def foo_neg_integer_range_literal, do: -7
+  @spec foo_neg_to_pos_integer_range_literal :: -5..5
+  def foo_neg_to_pos_integer_range_literal, do: 0
   @spec foo_list_literal :: [atom]
   def foo_list_literal, do: [:ok]
   @spec foo_empty_list_literal :: []
@@ -103,8 +109,25 @@ defmodule Ham.Test.TestModule do
           key: number
         }
   def foo_map_struct_key, do: %{__struct__: :foo, key: 123}
+
+  @spec foo_map_struct_key_user_type :: %{:__struct__ => struct_name, key: number}
+  def foo_map_struct_key_user_type, do: %{__struct__: :foo, key: 123}
+  @type struct_name :: :foo | :bar
+
+  @spec foo_map_struct_key_integer :: %{:__struct__ => 1}
+  def foo_map_struct_key_integer, do: %{__struct__: 1}
+
+  @spec foo_map_struct_key_twice :: %{
+          :__struct__ => atom,
+          :__struct__ => :foo | :bar,
+          key: number
+        }
+  def foo_map_struct_key_twice, do: %{__struct__: :foo, key: 123}
+
+  # credo:disable-for-next-line Credo.Check.Warning.SpecWithStruct
   @spec foo_struct_literal :: %Ham.Test.Struct{}
   def foo_struct_literal, do: %Ham.Test.Struct{}
+  # credo:disable-for-next-line Credo.Check.Warning.SpecWithStruct
   @spec foo_struct_fields_literal :: %Ham.Test.Struct{foo: number}
   def foo_struct_fields_literal, do: %Ham.Test.Struct{foo: 123}
   @spec foo_empty_tuple_literal :: {}
@@ -190,6 +213,9 @@ defmodule Ham.Test.TestModule do
   def foo_unnamed_arg(_atom), do: :ok
   @spec foo_named_arg(arg1 :: atom) :: :ok
   def foo_named_arg(_arg1), do: :ok
+  @spec two_args(atom, [integer]) :: :ok
+  def two_args(_, _), do: :ok
+
   @spec foo_named_and_unnamed_arg(atom, arg2 :: number) :: :ok
   def foo_named_and_unnamed_arg(_arg1, _arg2), do: :ok
   @spec foo_remote_type_arg(Ham.Test.Struct.my_list()) :: :ok
@@ -253,6 +279,16 @@ defmodule Ham.Test.TestModule do
   def foo_recursive_var(deep_list), do: List.flatten(deep_list)
 
   def nospec_fun, do: :ok
+
+  # These tell the caller that they were called
+  @spec notify(integer) :: integer
+  def notify(value), do: send(self(), value)
+  def nospec_notify(value), do: send(self(), value)
+
+  @spec foo_overloaded(integer) :: integer
+  @spec foo_overloaded(atom) :: atom
+  def foo_overloaded(:wrong), do: 1
+  def foo_overloaded(value), do: value
 
   @spec map_type_with_underscore() :: :test.req()
   def map_type_with_underscore, do: %{method: "GET"}

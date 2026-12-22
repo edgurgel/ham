@@ -2,19 +2,116 @@ defmodule Ham.TypeChecker do
   @moduledoc false
   alias Ham.{Cache, TypeEngine, TypeMatchError, Utils}
 
-  @doc "Validate a function call against its typespecs."
-  @spec validate(module, atom, [any], any, list(module)) :: :ok | {:error, TypeMatchError.t()}
-  def validate(module, function_name, args, return_value, behaviours \\ []) do
-    case fetch_typespecs(module, function_name, length(args), behaviours) do
-      {:ok, typespecs} -> check_call(args, return_value, typespecs)
-      {:error, reason} -> {:error, %TypeMatchError{reasons: [reason]}}
+  @doc """
+  Validate a function call against its typespecs.
+
+  By default the callbacks of `behaviours` are alternatives to the module's own typespecs, and
+  a call without any typespec is valid.
+
+  If `strict?` is true there must be a typespec, and the call must satisfy the module's own one
+  as well as the callback of every behaviour, including those that the module declares.
+  """
+  @spec validate(module, atom, [any], any, list(module), boolean) ::
+          :ok | {:error, TypeMatchError.t()}
+  def validate(module, function_name, args, return_value, behaviours \\ [], strict? \\ false) do
+    mfa = {module, function_name, length(args)}
+    check(mfa, behaviours, strict?, &match_call(args, return_value, &1))
+  end
+
+  @doc "Like `validate/6`, but checks only the arguments."
+  @spec validate_args(module, atom, [any], list(module), boolean) ::
+          :ok | {:error, TypeMatchError.t()}
+  def validate_args(module, function_name, args, behaviours \\ [], strict? \\ false) do
+    check({module, function_name, length(args)}, behaviours, strict?, &match_args(args, &1))
+  end
+
+  @doc "Like `validate/6`, but checks only the return value."
+  @spec validate_return(module, atom, arity, any, list(module), boolean) ::
+          :ok | {:error, TypeMatchError.t()}
+  def validate_return(
+        module,
+        function_name,
+        arity,
+        return_value,
+        behaviours \\ [],
+        strict? \\ false
+      ) do
+    mfa = {module, function_name, arity}
+    check(mfa, behaviours, strict?, &match_return_value(return_value, &1))
+  end
+
+  # `matcher` checks the call, or a part of it, against a single typespec
+  defp check({module, function_name, arity} = mfa, behaviours, strict?, matcher)
+       when is_atom(module) and is_atom(function_name) and is_integer(arity) and
+              is_boolean(strict?) do
+    result =
+      if strict?,
+        do: check_all(mfa, behaviours, matcher),
+        else: check_any(mfa, behaviours, matcher)
+
+    with {:error, reasons} <- result, do: {:error, %TypeMatchError{reasons: reasons}}
+  end
+
+  defp check_any({module, function_name, arity}, behaviours, matcher) do
+    with {:ok, specs} <- fetch_typespecs(module, function_name, arity),
+         {:ok, callbacks} <- fetch_behaviours_typespecs(behaviours, function_name, arity) do
+      callback_specs = Enum.flat_map(callbacks, fn {_behaviour, specs} -> specs end)
+      match_some(callback_specs ++ specs, matcher)
     end
   end
 
-  defp check_call(args, return_value, typespecs) when is_list(typespecs) do
+  defp check_all({module, function_name, arity} = mfa, behaviours, matcher) do
+    behaviours = Enum.uniq(behaviours ++ declared_behaviours(module))
+
+    with {:ok, specs} <- fetch_typespecs(module, function_name, arity),
+         {:ok, callbacks} <- fetch_behaviours_typespecs(behaviours, function_name, arity),
+         :ok <- check_typespec_exists(mfa, specs, callbacks) do
+      match_all(mfa, specs, callbacks, matcher)
+    end
+  end
+
+  # The compiler only allows a spec for a function that exists
+  defp check_typespec_exists(_mfa, [_ | _], _callbacks), do: :ok
+
+  # A callback says nothing about whether the module implements it
+  defp check_typespec_exists({module, function_name, arity} = mfa, [], callbacks) do
+    cond do
+      not (Code.ensure_loaded?(module) and function_exported?(module, function_name, arity)) ->
+        {:error, [{:undefined_function, mfa}]}
+
+      callbacks == [] ->
+        {:error, [{:missing_typespec, mfa}]}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Whether some typespec of the module matches, according to `matcher`, and for each
+  # `{behaviour, typespecs}` in `callbacks`, some of `typespecs`. Otherwise the reasons of the
+  # module's typespecs, or those of the first behaviour that has none that match.
+  defp match_all(mfa, typespecs, callbacks, matcher) do
+    with :ok <- match_some(typespecs, matcher), do: check_callbacks(mfa, callbacks, matcher)
+  end
+
+  defp check_callbacks({_module, function_name, arity}, callbacks, matcher) do
+    Enum.find_value(callbacks, :ok, fn {behaviour, specs} ->
+      case match_some(specs, matcher) do
+        :ok ->
+          nil
+
+        {:error, reasons} ->
+          {:error, [{:callback_mismatch, {behaviour, function_name, arity}} | reasons]}
+      end
+    end)
+  end
+
+  # Whether some typespec matches, according to `matcher`. Otherwise the reasons of the one with
+  # the most. Without typespecs there is nothing that could fail.
+  defp match_some(typespecs, matcher) when is_list(typespecs) do
     typespecs
     |> Enum.reduce_while({:error, []}, fn typespec, {:error, reasons} = result ->
-      case match_call(args, return_value, typespec) do
+      case matcher.(typespec) do
         :ok ->
           {:halt, :ok}
 
@@ -27,9 +124,8 @@ defmodule Ham.TypeChecker do
       end
     end)
     |> case do
-      :ok -> :ok
       {:error, []} -> :ok
-      {:error, reasons} -> {:error, %TypeMatchError{reasons: reasons}}
+      result -> result
     end
   end
 
@@ -98,28 +194,33 @@ defmodule Ham.TypeChecker do
   end
 
   defp fetch_specs(module, key, fetcher) do
-    Cache.fetch({key, module}, fn ->
-      case fetcher.(module) do
+    Cache.fetch(module, {key, module}, fn source ->
+      case fetcher.(source) do
         {:ok, specs} ->
           {:ok, build_typespecs_map(specs, module)}
 
         :error ->
-          {:error, {:module_fetch_failure, module}}
+          {:error, [{:module_fetch_failure, module}]}
       end
     end)
   end
 
   defp build_typespecs_map(specs, module) do
     specs
-    |> Map.new(fn {{function_name, arity}, typespecs} ->
+    |> Map.new(fn {function, typespecs} ->
       typespecs =
         typespecs
         |> Enum.map(&guards_to_annotated_types(&1))
         |> Enum.map(&Utils.replace_user_types(&1, module))
+        |> Enum.map(&Utils.tag_records(&1, module))
 
-      {{function_name, arity}, typespecs}
+      {name_and_arity(function), typespecs}
     end)
   end
+
+  # `:erlang` names the module in its specs: `-spec erlang:abs(Float) -> float()`
+  defp name_and_arity({_module, function_name, arity}), do: {function_name, arity}
+  defp name_and_arity({function_name, arity}), do: {function_name, arity}
 
   defp guards_to_annotated_types({:type, _, :fun, _} = typespec) do
     annotate_vars(typespec, %{})
@@ -159,20 +260,26 @@ defmodule Ham.TypeChecker do
     end
   end
 
+  # Returns only the behaviours that have such a callback
   defp fetch_behaviours_typespecs(behaviours, function_name, arity) do
     Enum.reduce_while(behaviours, {:ok, []}, fn behaviour, {:ok, acc} ->
       case fetch_callback_typespecs(behaviour, function_name, arity) do
-        {:ok, callback_specs} -> {:cont, {:ok, [callback_specs | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
+        {:ok, []} -> {:cont, {:ok, acc}}
+        {:ok, callback_specs} -> {:cont, {:ok, [{behaviour, callback_specs} | acc]}}
+        {:error, reasons} -> {:halt, {:error, reasons}}
       end
     end)
   end
 
-  defp fetch_typespecs(module, function_name, arity, behaviours)
-       when is_atom(module) and is_atom(function_name) and is_integer(arity) do
-    with {:ok, specs} <- fetch_typespecs(module, function_name, arity),
-         {:ok, callback_specs} <- fetch_behaviours_typespecs(behaviours, function_name, arity) do
-      {:ok, List.flatten([callback_specs | specs])}
+  # Erlang accepts both spellings
+  defp declared_behaviours(module) do
+    if Code.ensure_loaded?(module) do
+      for {name, behaviours} <- module.module_info(:attributes),
+          name in [:behaviour, :behavior],
+          behaviour <- behaviours,
+          do: behaviour
+    else
+      []
     end
   end
 

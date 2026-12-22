@@ -7,6 +7,10 @@ defmodule Ham.TypeEngine do
   @type_kinds [:type, :typep, :opaque]
   @typep entry_type :: tuple
 
+  # `length/1` raises for improper lists, which makes the guard fail.
+  # credo:disable-for-next-line Credo.Check.Warning.ExpensiveEmptyEnumCheck
+  defguardp is_proper_list(value) when length(value) >= 0
+
   @spec match_type(term, entry_type) :: :ok | {:error, [term]}
   def match_type(value, {:type, _, :union, union_types} = union) when is_list(union_types) do
     results =
@@ -85,10 +89,6 @@ defmodule Ham.TypeEngine do
     type_mismatch(value, type)
   end
 
-  def match_type(value, {:remote_type, 0, [{:atom, 0, :elixir}, {:atom, 0, :struct}, []]} = type) do
-    if Map.has_key?(value, :__struct__), do: :ok, else: type_mismatch(value, type)
-  end
-
   def match_type(value, {:type, _, :tuple, :any}) when is_tuple(value) do
     :ok
   end
@@ -100,9 +100,10 @@ defmodule Ham.TypeEngine do
   def match_type(value, {:type, _, :tuple, tuple_types})
       when is_tuple(value) and tuple_size(value) == length(tuple_types) do
     error =
-      [Tuple.to_list(value), tuple_types, 0..(tuple_size(value) - 1)]
-      |> Enum.zip()
-      |> Enum.find_value(fn {elem, elem_type, index} ->
+      Tuple.to_list(value)
+      |> Enum.zip(tuple_types)
+      |> Enum.with_index()
+      |> Enum.find_value(fn {{elem, elem_type}, index} ->
         case match_type(elem, elem_type) do
           :ok ->
             nil
@@ -164,8 +165,12 @@ defmodule Ham.TypeEngine do
     :ok
   end
 
-  def match_type(value, {:type, _, :list, []}) when is_list(value) do
+  def match_type([_ | _] = value, {:type, _, :list, []}) when is_proper_list(value) do
     :ok
+  end
+
+  def match_type([_ | _], {:type, _, :list, []} = type) do
+    {:error, [{:improper_list_type_mismatch, type}]}
   end
 
   def match_type(value, {:type, _, :list, [elem_typespec]}) when is_list(value) do
@@ -179,23 +184,20 @@ defmodule Ham.TypeEngine do
     type_mismatch(value, type)
   end
 
-  def match_type([_ | _], {:type, _, :nonempty_list, []}) do
+  def match_type([_ | _] = value, {:type, _, :nonempty_list, []}) when is_proper_list(value) do
     :ok
   end
 
   def match_type(value, {:type, _, :nonempty_list, []}) do
-    match_type(value, {:type, 0, :nonempty_list, [{:type, 0, :any}]})
+    match_type(value, {:type, 0, :nonempty_list, [{:type, 0, :any, []}]})
   end
 
   def match_type([], {:type, _, :nonempty_list, [_]} = type) do
     {:error, [{:empty_list_type_mismatch, type}]}
   end
 
-  def match_type([_a | b], {:type, _, :nonempty_list, [_]} = type) when not is_list(b) do
-    {:error, [{:improper_list_type_mismatch, type}]}
-  end
-
-  def match_type(value, {:type, _, :nonempty_list, [elem_typespec]}) when is_list(value) do
+  def match_type([_ | _] = value, {:type, _, :nonempty_list, [elem_typespec]})
+      when is_proper_list(value) do
     error =
       value
       |> Enum.zip(0..length(value))
@@ -210,6 +212,10 @@ defmodule Ham.TypeEngine do
       end)
 
     error || :ok
+  end
+
+  def match_type([_ | _], {:type, _, :nonempty_list, [_]} = type) do
+    {:error, [{:improper_list_type_mismatch, type}]}
   end
 
   def match_type(value, {:type, _, :nonempty_list, _} = type) do
@@ -263,7 +269,8 @@ defmodule Ham.TypeEngine do
   end
 
   def match_type(value, {:type, _, :binary, [{:integer, _, head_size}, {:integer, _, unit}]})
-      when is_bitstring(value) and rem(bit_size(value) - head_size, unit) == 0 do
+      when is_bitstring(value) and bit_size(value) >= head_size and
+             rem(bit_size(value) - head_size, unit) == 0 do
     :ok
   end
 
@@ -272,6 +279,14 @@ defmodule Ham.TypeEngine do
         {:type, _, :binary, [{:integer, _, _head_size}, {:integer, _, _unit}]} = type
       ) do
     type_mismatch(value, type)
+  end
+
+  # Erlang keeps sizes like `<<_:(8 * 2)>>` unevaluated
+  def match_type(value, {:type, _, :binary, [head_size, unit]}) do
+    match_type(
+      value,
+      {:type, 0, :binary, [{:integer, 0, constant(head_size)}, {:integer, 0, constant(unit)}]}
+    )
   end
 
   def match_type(value, {:type, _, :fun, [{:type, _, :any}, _return_type]})
@@ -307,17 +322,26 @@ defmodule Ham.TypeEngine do
     type_mismatch(value, type)
   end
 
-  def match_type(value, {:op, _, :-, {:integer, _, integer}}) when value == -integer do
+  def match_type(value, {:char, _, char}) when value === char do
     :ok
   end
 
-  def match_type(value, {:op, _, :-, {:integer, _, _}} = type) do
+  def match_type(value, {:char, _, _char} = type) do
     type_mismatch(value, type)
   end
 
-  def match_type(value, {:type, _, :range, [{:integer, _, low}, {:integer, _, high}]})
-      when value in low..high//1 do
-    :ok
+  def match_type(value, {:op, _, _, _} = type) do
+    if value === constant(type), do: :ok, else: type_mismatch(value, type)
+  end
+
+  def match_type(value, {:op, _, _, _, _} = type) do
+    if value === constant(type), do: :ok, else: type_mismatch(value, type)
+  end
+
+  def match_type(value, {:type, _, :range, [low, high]} = type) when is_integer(value) do
+    if value >= constant(low) and value <= constant(high),
+      do: :ok,
+      else: type_mismatch(value, type)
   end
 
   def match_type(value, {:type, _, :range, _range} = type) do
@@ -340,7 +364,9 @@ defmodule Ham.TypeEngine do
     end
   end
 
-  def match_type(%{__struct__: struct_name} = value, {:type, _, :map, map_entry_types} = type) do
+  # When `__struct__` is not an atom the value is not a struct, but a map like any other.
+  def match_type(%{__struct__: struct_name} = value, {:type, _, :map, map_entry_types} = type)
+      when is_atom(struct_name) do
     {struct_field_types, rest_field_types} =
       Enum.split_with(map_entry_types, fn entry_type ->
         match?({:type, _, :map_field_exact, [{:atom, _, :__struct__}, _]}, entry_type)
@@ -356,13 +382,19 @@ defmodule Ham.TypeEngine do
       [{:type, _, :map_field_exact, [{:atom, _, :__struct__}, {:atom, _, other_struct_name}]}] ->
         {:error, [{:struct_name_type_mismatch, struct_name, other_struct_name}]}
 
-      [{:type, _, :map_field_exact, [{:atom, _, :__struct__}, {:type, _, _, _} = struct_type]}] ->
+      [{:type, _, :map_field_exact, [{:atom, _, :__struct__}, struct_type]}] ->
         # Even though the last clause is redundant, it reads better this way.
         # credo:disable-for-next-line Credo.Check.Refactor.RedundantWithClauseResult
         with :ok <- match_type(struct_name, struct_type),
              :ok <-
                match_type(Map.delete(value, :__struct__), {:type, 0, :map, rest_field_types}) do
           :ok
+        end
+
+      # The compiler accepts a key that is there twice, and then both types have to match.
+      [{:type, _, :map_field_exact, [{:atom, _, :__struct__}, struct_type]} | struct_field_types] ->
+        with :ok <- match_type(struct_name, struct_type) do
+          match_type(value, {:type, 0, :map, struct_field_types ++ rest_field_types})
         end
     end
   end
@@ -387,6 +419,10 @@ defmodule Ham.TypeEngine do
     match_type(value, {:type, 0, :any, []})
   end
 
+  def match_type(value, {:type, _, :dynamic, []}) do
+    match_type(value, {:type, 0, :any, []})
+  end
+
   def match_type(value, {:type, _, :arity, []}) do
     match_type(value, {:type, 0, :range, [{:integer, 0, 0}, {:integer, 0, 255}]})
   end
@@ -400,6 +436,10 @@ defmodule Ham.TypeEngine do
 
   def match_type(value, {:type, _, :string, []}) do
     match_type(value, {:type, 0, :list, [{:type, 0, :char, []}]})
+  end
+
+  def match_type(value, {:type, _, :nonempty_string, []}) do
+    match_type(value, {:type, 0, :nonempty_list, [{:type, 0, :char, []}]})
   end
 
   def match_type(value, {:type, _, :binary, []}) do
@@ -565,17 +605,22 @@ defmodule Ham.TypeEngine do
     match_type(value, type)
   end
 
-  # For now only checking if it's a tuple that the first item is the record name
-  def match_type(value, {:type, _, :record, [{:atom, _, record_name} | _]})
-      when is_tuple(value) and elem(value, 0) == record_name do
-    :ok
+  # Records are only checked with the module that defines them. See `Ham.Utils.tag_records/2`.
+  def match_type(
+        value,
+        {:ham_record, module_name,
+         {:type, _, :record, [{:atom, _, record_name} | overrides]} = type}
+      ) do
+    case fetch_record(module_name, record_name) do
+      {:ok, fields} -> match_record(value, type, record_name, field_types(fields, overrides))
+      {:error, reason} -> {:error, [reason]}
+    end
   end
 
-  def match_type(value, {:type, _, :record, _} = type) do
-    type_mismatch(value, type)
+  # No known type gets here. One that does would otherwise look like it was checked.
+  def match_type(value, type) do
+    {:error, [{:unknown_type, value, type}]}
   end
-
-  def match_type(_value, _type), do: :ok
 
   defp maybe_match_protocol(
          value,
@@ -596,21 +641,8 @@ defmodule Ham.TypeEngine do
     :ok
   end
 
-  defp resolve_remote_type(remote_type) do
-    case Cache.get(remote_type) do
-      nil ->
-        case do_resolve_remote_type(remote_type) do
-          {:ok, _} = ok ->
-            Cache.put(remote_type, ok)
-            ok
-
-          {:error, _} = error ->
-            error
-        end
-
-      ok ->
-        ok
-    end
+  defp resolve_remote_type({:remote_type, _, [{:atom, _, module_name}, _, _]} = remote_type) do
+    Cache.fetch(module_name, remote_type, fn _source -> do_resolve_remote_type(remote_type) end)
   end
 
   defp do_resolve_remote_type(
@@ -627,7 +659,12 @@ defmodule Ham.TypeEngine do
           fill_type_var(resolved_type, var, arg)
         end)
 
-      {:ok, Utils.replace_user_types(resolved_type, module_name)}
+      resolved_type =
+        resolved_type
+        |> Utils.replace_user_types(module_name)
+        |> Utils.tag_records(module_name)
+
+      {:ok, resolved_type}
     else
       {:error, {:module_fetch_failure, _}} = error ->
         error
@@ -647,22 +684,11 @@ defmodule Ham.TypeEngine do
   end
 
   defp fetch_types(module_name) do
-    cache_key = {:types, module_name}
-
-    case Cache.get(cache_key) do
-      nil ->
-        case Code.Typespec.fetch_types(module_name) do
-          {:ok, _} = ok ->
-            Cache.put(cache_key, ok)
-            ok
-
-          :error ->
-            {:error, {:module_fetch_failure, module_name}}
-        end
-
-      ok ->
-        ok
-    end
+    Cache.fetch(module_name, {:types, module_name}, fn source ->
+      with :error <- Code.Typespec.fetch_types(source) do
+        {:error, {:module_fetch_failure, module_name}}
+      end
+    end)
   end
 
   defp get_type(type_list, type_name, arity) do
@@ -674,6 +700,73 @@ defmodule Ham.TypeEngine do
       type -> {:ok, type}
     end
   end
+
+  # The types of the fields are read when they are first needed, so that a record can contain
+  # itself, like `-record(tree, {left :: #tree{} | nil})`.
+  defp fetch_record(module_name, record_name) do
+    records =
+      Cache.fetch(module_name, {:records, module_name}, fn source ->
+        case Utils.fetch_records(source) do
+          {:ok, records} -> {:ok, Map.new(records, &tag_fields(&1, module_name))}
+          :error -> {:error, {:module_fetch_failure, module_name}}
+        end
+      end)
+
+    with {:ok, records} <- records do
+      case Map.fetch(records, record_name) do
+        {:ok, fields} -> {:ok, fields}
+        :error -> {:error, {:record_fetch_failure, {module_name, record_name}}}
+      end
+    end
+  end
+
+  defp tag_fields({record_name, fields}, module_name) do
+    fields =
+      Enum.map(fields, fn {field, type} ->
+        type =
+          type
+          |> Utils.replace_user_types(module_name)
+          |> Utils.tag_records(module_name)
+
+        {field, type}
+      end)
+
+    {record_name, fields}
+  end
+
+  # A record type can give some of its fields a type other than that of the definition
+  defp field_types(fields, overrides) do
+    overrides =
+      Map.new(overrides, fn {:type, _, :field_type, [{:atom, _, field}, type]} ->
+        {field, type}
+      end)
+
+    Enum.map(fields, fn {field, type} -> {field, Map.get(overrides, field, type)} end)
+  end
+
+  defp match_record(value, _type, record_name, field_types)
+       when is_tuple(value) and tuple_size(value) == length(field_types) + 1 and
+              elem(value, 0) === record_name do
+    error =
+      field_types
+      |> Enum.with_index(1)
+      |> Enum.find_value(fn {{field, field_type}, index} ->
+        elem = elem(value, index)
+
+        case match_type(elem, field_type) do
+          :ok ->
+            nil
+
+          {:error, reasons} ->
+            {:error,
+             [{:record_field_type_mismatch, record_name, field, elem, field_type} | reasons]}
+        end
+      end)
+
+    error || :ok
+  end
+
+  defp match_record(value, type, _record_name, _field_types), do: type_mismatch(value, type)
 
   defp match_improper_list_type(
          [elem | rest],
@@ -716,6 +809,23 @@ defmodule Ham.TypeEngine do
 
     elem_error || terminator_error || :ok
   end
+
+  # Erlang keeps constant expressions in types, like `0..(1 bsl 32) - 1`, unevaluated.
+  defp constant({:integer, _, integer}), do: integer
+  defp constant({:char, _, char}), do: char
+  defp constant({:op, _, :+, a}), do: constant(a)
+  defp constant({:op, _, :-, a}), do: -constant(a)
+  defp constant({:op, _, :bnot, a}), do: Bitwise.bnot(constant(a))
+  defp constant({:op, _, :+, a, b}), do: constant(a) + constant(b)
+  defp constant({:op, _, :-, a, b}), do: constant(a) - constant(b)
+  defp constant({:op, _, :*, a, b}), do: constant(a) * constant(b)
+  defp constant({:op, _, :div, a, b}), do: div(constant(a), constant(b))
+  defp constant({:op, _, :rem, a, b}), do: rem(constant(a), constant(b))
+  defp constant({:op, _, :band, a, b}), do: Bitwise.band(constant(a), constant(b))
+  defp constant({:op, _, :bor, a, b}), do: Bitwise.bor(constant(a), constant(b))
+  defp constant({:op, _, :bxor, a, b}), do: Bitwise.bxor(constant(a), constant(b))
+  defp constant({:op, _, :bsl, a, b}), do: Bitwise.bsl(constant(a), constant(b))
+  defp constant({:op, _, :bsr, a, b}), do: Bitwise.bsr(constant(a), constant(b))
 
   defp type_mismatch(value, type) do
     {:error, [{:type_mismatch, value, type}]}

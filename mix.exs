@@ -2,7 +2,7 @@ defmodule Ham.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/edgurgel/ham"
-  @version "0.3.2"
+  @version "0.4.0"
 
   def project do
     [
@@ -10,6 +10,7 @@ defmodule Ham.MixProject do
       version: @version,
       elixir: "~> 1.16",
       elixirc_paths: elixirc_paths(Mix.env()),
+      test_elixirc_options: [debug_info: true, tracers: [Ham.Tracer]],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       aliases: aliases(),
@@ -46,7 +47,7 @@ defmodule Ham.MixProject do
       maintainers: [
         "Eduardo Gurgel"
       ],
-      files: ["lib", "mix.exs", "LICENSE", "README.md"],
+      files: ["lib", "mix.exs", "LICENSE", "README.md", "CHANGELOG.md"],
       links: %{
         "GitHub" => @source_url,
         "Mox" => "https://hex.pm/packages/ham"
@@ -58,7 +59,8 @@ defmodule Ham.MixProject do
     [
       extras: [
         LICENSE: [title: "License"],
-        "README.md": [title: "Overview"]
+        "README.md": [title: "Overview"],
+        "CHANGELOG.md": [title: "Changelog"]
       ],
       main: "readme",
       source_url: @source_url,

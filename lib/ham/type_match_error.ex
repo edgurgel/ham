@@ -34,6 +34,10 @@ defmodule Ham.TypeMatchError do
     "#{Utils.ordinalize(index + 1)} tuple element #{inspect(elem)} does not match #{Utils.ordinalize(index + 1)} element type #{type_to_string(elem_type)}."
   end
 
+  defp human_reason({:record_field_type_mismatch, record_name, field, value, field_type}) do
+    "Field #{field} of record #{record_name} with value #{inspect(value)} does not match field type #{type_to_string(field_type)}."
+  end
+
   defp human_reason({:elem_type_mismatch, index, elem, elem_type}) do
     "Element #{inspect(elem)} at index #{index} does not match element type #{type_to_string(elem_type)}."
   end
@@ -60,6 +64,11 @@ defmodule Ham.TypeMatchError do
 
   defp human_reason({:type_mismatch, value, type}) do
     "Value #{inspect(value)} does not match type #{type_to_string(type)}."
+  end
+
+  # The type may have any shape, so it can't be converted to a string
+  defp human_reason({:unknown_type, value, type}) do
+    "Value #{inspect(value)} can't be checked because Ham doesn't know the type #{inspect(type)}."
   end
 
   defp human_reason({:map_key_type_mismatch, key, key_types}) when is_list(key_types) do
@@ -95,8 +104,24 @@ defmodule Ham.TypeMatchError do
     "Could not load module #{Utils.module_to_string(module_name)}."
   end
 
+  defp human_reason({:undefined_function, {module_name, function_name, arity}}) do
+    "Function #{Exception.format_mfa(module_name, function_name, arity)} is undefined or private."
+  end
+
+  defp human_reason({:missing_typespec, {module_name, function_name, arity}}) do
+    "Function #{Exception.format_mfa(module_name, function_name, arity)} has no typespec."
+  end
+
+  defp human_reason({:callback_mismatch, {behaviour, function_name, arity}}) do
+    "Call does not match callback #{Exception.format_mfa(behaviour, function_name, arity)}."
+  end
+
   defp human_reason({:remote_type_fetch_failure, {module_name, type_name, arity}}) do
     "Could not find type #{type_name}/#{arity} in #{Utils.module_to_string(module_name)}."
+  end
+
+  defp human_reason({:record_fetch_failure, {module_name, record_name}}) do
+    "Could not find record #{record_name} in #{inspect(module_name)}."
   end
 
   defp human_reason({:protocol_type_mismatch, value, protocol_name}) do

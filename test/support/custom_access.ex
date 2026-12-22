@@ -1,4 +1,6 @@
 defmodule Ham.Test.CustomAccess do
+  @moduledoc false
+
   @behaviour Access
 
   @impl Access
