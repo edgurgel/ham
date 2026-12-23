@@ -8,7 +8,7 @@
 [![Last Updated](https://img.shields.io/github/last-commit/edgurgel/ham.svg)](https://github.com/edgurgel/ham/commits/main)
 
 Ham is a library to validate function arguments and return values against their typespecs.
-It was originally extracted out from [Ham](https://github.com/msz/hammox/) but
+It was originally extracted out from [Hammox](https://github.com/msz/hammox/) but
 without the Mox integration. Hammox - Mox = Ham!
 Thanks [@msz](https://github.com/msz) for creating Hammox!
 
@@ -21,7 +21,7 @@ Add `:ham`:
 ```elixir
 def deps do
   [
-    {:ham, "~> 0.1", only: :test}
+    {:ham, "~> 0.4", only: :test}
   ]
 end
 ```
@@ -46,6 +46,15 @@ iex> Ham.apply(URI.char_reserved?("a"))
   Value "a" does not match type 0..255.
 ```
 
+The macro also accepts imported functions and pipes, where only the last call is validated:
+
+```elixir
+iex> "ham%20" |> String.trim() |> URI.decode() |> Ham.apply()
+"ham "
+```
+
+The function is only called if the arguments are valid.
+
 Another way is to pass the args and return value without Ham executing anything:
 
 ```elixir
@@ -63,7 +72,20 @@ iex> Ham.validate!(URI, :char_reserved?, ["a"], true)
   Value "a" does not match type 0..255.
 ```
 
-Both `apply` and `validate` accept `behaviours` as an option to declare that the module
+Arguments and return value can also be validated separately, for example on entry to and
+exit from a function:
+
+```elixir
+iex> Ham.validate_args(URI, :char_reserved?, [?a])
+:ok
+iex> Ham.validate_return(URI, :char_reserved?, 1, true)
+:ok
+```
+
+`validate_return` takes the arity of the function. If the function has many typespecs the
+return value can match any of them, so prefer `validate` when the arguments are known.
+
+All these functions accept `behaviours` as an option to declare that the module
 implements certain behaviours.
 
 For example let's implement a module that does a poor job of implementing `Access`
@@ -74,13 +96,56 @@ defmodule CustomAccess do
 
   def fetch(_data, _key), do: :poor
   def get_and_update(_data, _key, _function), do: :poor
-  def pop(data, key), do: :poor
+  def pop(_data, _key), do: :poor
 end
 
 Ham.apply(CustomAccess.fetch([], "key"), behaviours: [Access])
 ** (Ham.TypeMatchError) Returned value :poor does not match type {:ok, Access.value()} | :error.
-  Value :wrong does not match type {:ok, Access.value()} | :error.
+  Value :poor does not match type {:ok, Access.value()} | :error.
 ```
+
+### Strict mode
+
+By default Ham is lenient. Pass `strict: true` to change the following:
+
+|                                                               | Default | `strict: true` |
+| ------------------------------------------------------------- | ------- | -------------- |
+| Function without a typespec, or that doesn't exist with that arity | Valid | Error |
+| Behaviours declared with `@behaviour`                         | Only checked if passed as `behaviours` | Always checked |
+| Function with its own typespec and callbacks                  | Must match one of them | Must match all of them |
+
+```elixir
+iex> Ham.validate!(URI, :unknown, ["a"], true)
+:ok
+iex> Ham.validate!(URI, :unknown, ["a"], true, strict: true)
+** (Ham.TypeMatchError) Function URI.unknown/1 is undefined or private.
+```
+
+The module `CustomAccess` above doesn't need `behaviours: [Access]` in strict mode:
+
+```elixir
+iex> Ham.apply(CustomAccess.fetch([], "key"), strict: true)
+** (Ham.TypeMatchError) Call does not match callback Access.fetch/2.
+  Returned value :poor does not match type {:ok, Access.value()} | :error.
+    Value :poor does not match type {:ok, Access.value()} | :error.
+```
+
+### Modules defined in test files
+
+Ham reads typespecs from `.beam` files, which modules defined in `.exs` files don't have. To
+validate calls to them, add this to the project in `mix.exs`:
+
+```elixir
+def project do
+  [
+    test_elixirc_options: [debug_info: true, tracers: [Ham.Tracer]],
+    ...
+  ]
+end
+```
+
+Modules defined inside of a test or typed into IEx need `@after_compile Ham.Tracer` instead. See
+`Ham.Tracer`.
 
 ## Why use Ham for my application code when I have Dialyzer?
 
@@ -105,7 +170,11 @@ Returned value :atom does not match type Enumerable.t().
 - For anonymous function types in typespecs, only the arity is checked.
 Parameter types and return types are not checked.
 
-- For records we are only checking if it's a tuple and that the first value is the name of the record.
+- Erlang records are checked field by field, which needs the debug info of the module that
+defines them. OTP modules have it.
+
+- Ham reads the typespecs of a module once and keeps them while the VM runs. After recompiling a
+module in a running system, such as with `recompile` in IEx, call `Ham.clear_cache/0`.
 
 ## License
 

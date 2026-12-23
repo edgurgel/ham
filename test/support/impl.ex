@@ -7,7 +7,7 @@ defmodule Ham.Test.Impl do
   def foo_atom, do: :ok
   def foo_map, do: %{}
   def foo_pid, do: self()
-  def foo_port, do: :gen_tcp.listen(0, []) |> elem(1)
+  def foo_port, do: hd(Port.list())
   def foo_reference, do: make_ref()
   def foo_struct, do: %URI{}
   def foo_tuple, do: {1, 2, 3}

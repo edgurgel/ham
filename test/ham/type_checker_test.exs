@@ -6,8 +6,10 @@ defmodule Ham.TypeCheckerTest do
     AdditionalBehaviour,
     Behaviour,
     Impl,
+    LooseImplementation,
     MultiBehaviourImplementation,
     SmallBehaviour,
+    SmallImplementation,
     TestModule
   }
 
@@ -34,10 +36,18 @@ defmodule Ham.TypeCheckerTest do
              ]
     end
 
+    test "specs that name their module" do
+      assert :ok = TypeChecker.validate(:erlang, :abs, [-1], 1)
+      assert {:error, _error} = TypeChecker.validate(:erlang, :abs, [-1], :not_ok)
+    end
+
     test "unknown type" do
       assert {:error, error} = TypeChecker.validate(EstModule, :unknown, ["a", 2], :not_ok)
 
       assert Ham.TypeMatchError.translate(error) == ["Could not load module EstModule."]
+
+      assert {:error, error} = TypeChecker.validate(:unknown_module, :unknown, [], :ok)
+      assert Ham.TypeMatchError.translate(error) == ["Could not load module :unknown_module."]
     end
 
     test "unknown behaviour type" do
@@ -47,6 +57,129 @@ defmodule Ham.TypeCheckerTest do
                ])
 
       assert Ham.TypeMatchError.translate(error) == ["Could not load module UnknownBehaviour."]
+    end
+  end
+
+  describe "strict" do
+    test "function with a typespec" do
+      assert :ok = validate_strict(TestModule, :sum, [1, 2], 3)
+      assert :ok = validate_strict(:erlang, :abs, [-1], 1)
+      assert ["1st argument value" <> _ | _] = validate_strict(TestModule, :sum, ["a", 2], 3)
+    end
+
+    test "function without a typespec" do
+      assert validate_strict(TestModule, :nospec_fun, [], :ok) ==
+               ["Function Ham.Test.TestModule.nospec_fun/0 has no typespec."]
+    end
+
+    test "function that does not exist" do
+      assert validate_strict(TestModule, :unknown, [], :ok) ==
+               ["Function Ham.Test.TestModule.unknown/0 is undefined or private."]
+
+      assert validate_strict(:lists, :unknown, [1], :ok) ==
+               ["Function :lists.unknown/1 is undefined or private."]
+    end
+
+    test "wrong arity" do
+      assert validate_strict(TestModule, :sum, [1], 1) ==
+               ["Function Ham.Test.TestModule.sum/1 is undefined or private."]
+    end
+
+    test "callback as the only typespec" do
+      module = MultiBehaviourImplementation
+
+      assert :ok = validate_strict(module, :other_foo, [1], 3)
+      assert :ok = validate_strict(module, :additional_foo, [], 3)
+
+      assert ["Call does not match callback Ham.Test.SmallBehaviour.other_foo/1." | _] =
+               validate_strict(module, :other_foo, ["a"], 3)
+
+      assert ["Call does not match callback Ham.Test.AdditionalBehaviour.additional_foo/0." | _] =
+               validate_strict(module, :additional_foo, [], "a")
+
+      assert validate_strict(module, :nospec_fun, [], 1) ==
+               ["Function Ham.Test.MultiBehaviourImplementation.nospec_fun/0 has no typespec."]
+    end
+
+    test "typespec that allows more than the callback" do
+      assert :ok = validate_strict(LooseImplementation, :other_foo, [1], 3)
+
+      assert :ok =
+               TypeChecker.validate(LooseImplementation, :other_foo, ["a"], 3, [SmallBehaviour])
+
+      assert validate_strict(LooseImplementation, :other_foo, ["a"], 3) == [
+               "Call does not match callback Ham.Test.SmallBehaviour.other_foo/1.",
+               "1st argument value \"a\" does not match 1st parameter's type number().",
+               "Value \"a\" does not match type integer() | float()."
+             ]
+    end
+
+    test "typespec that allows less than the callback" do
+      assert :ok = validate_strict(LooseImplementation, :foo, [], 1)
+      assert :ok = TypeChecker.validate(LooseImplementation, :foo, [], 1.5, [SmallBehaviour])
+
+      assert ["Returned value 1.5 does not match type integer()." | _] =
+               validate_strict(LooseImplementation, :foo, [], 1.5)
+    end
+
+    test "behaviour that the module does not declare" do
+      module = SmallImplementation
+
+      assert ["Function " <> _] = validate_strict(module, :additional_foo, [], 1)
+      assert :ok = validate_strict(module, :additional_foo, [], 1, [AdditionalBehaviour])
+
+      assert ["Call does not match callback" <> _ | _] =
+               validate_strict(module, :additional_foo, [], "a", [AdditionalBehaviour])
+    end
+
+    test "behaviours of Erlang modules and protocol implementations" do
+      assert :ok = validate_strict(:error_logger_tty_h, :init, [[]], {:ok, :state})
+
+      assert ["Call does not match callback :gen_event.init/1." | _] =
+               validate_strict(:error_logger_tty_h, :init, [[]], :not_ok)
+
+      assert :ok = validate_strict(Enumerable.List, :count, [[1]], {:error, Enumerable.List})
+
+      assert ["Call does not match callback Enumerable.count/1." | _] =
+               validate_strict(Enumerable.List, :count, [[1]], 1)
+    end
+
+    @tag :tmp_dir
+    test "declared behaviour that can't be loaded", %{tmp_dir: tmp_dir} do
+      module = Ham.TypeCheckerTest.UnknownDeclared
+
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        [{^module, beam}] =
+          Code.compile_string("""
+          defmodule #{inspect(module)} do
+            # Typespecs are part of the debug info, which `mix test` leaves out
+            @compile :debug_info
+            @behaviour UnknownBehaviour
+            def foo, do: 1
+          end
+          """)
+
+        File.write!(Path.join(tmp_dir, "#{module}.beam"), beam)
+      end)
+
+      Code.prepend_path(tmp_dir)
+      on_exit(fn -> Code.delete_path(tmp_dir) end)
+
+      assert validate_strict(module, :foo, [], 1) == ["Could not load module UnknownBehaviour."]
+    end
+
+    test "callback that the module does not implement" do
+      assert :ok = TypeChecker.validate(TestModule, :other_foo, [1], 3, [SmallBehaviour])
+
+      assert validate_strict(TestModule, :other_foo, [1], 3, [SmallBehaviour]) ==
+               ["Function Ham.Test.TestModule.other_foo/1 is undefined or private."]
+    end
+
+    defp validate_strict(module, function_name, args, return_value, behaviours \\ []) do
+      with {:error, error} <-
+             TypeChecker.validate(module, function_name, args, return_value, behaviours, true) do
+        Ham.TypeMatchError.translate(error)
+      end
     end
   end
 
@@ -112,8 +245,7 @@ defmodule Ham.TypeCheckerTest do
 
   describe "port()" do
     test "pass" do
-      {:ok, port} = :gen_tcp.listen(0, [])
-      assert_pass(:foo_port, port)
+      assert_pass(:foo_port, hd(Port.list()))
     end
 
     test "fail" do
@@ -239,6 +371,15 @@ defmodule Ham.TypeCheckerTest do
     test "fail" do
       assert_fail(:foo_list, [:a, 1, :b])
     end
+
+    test "fail shows the index of the element" do
+      assert_fail(:foo_list, [], [:a, 1, :b], ~r/Element 1 at index 1 does not match/)
+    end
+
+    test "improper fail" do
+      assert_fail(:foo_list, [], [:a | :b], ~r/Got an improper list/)
+      assert_fail(:foo_list, [], [:a, :b | :c], ~r/Got an improper list/)
+    end
   end
 
   describe "nonempty_list(type)" do
@@ -252,6 +393,11 @@ defmodule Ham.TypeCheckerTest do
 
     test "fail" do
       assert_fail(:foo_nonempty_list, [:a, 1, :b])
+    end
+
+    test "improper fail" do
+      assert_fail(:foo_nonempty_list, [], [:a | :b], ~r/Got an improper list/)
+      assert_fail(:foo_nonempty_list, [], [:a, :b | :c], ~r/Got an improper list/)
     end
   end
 
@@ -274,6 +420,7 @@ defmodule Ham.TypeCheckerTest do
 
     test "improper list type pass" do
       assert_pass(:foo_maybe_improper_list, [:a | :b])
+      assert_pass(:foo_maybe_improper_list, [:a, :a | :b])
     end
   end
 
@@ -365,6 +512,15 @@ defmodule Ham.TypeCheckerTest do
     test "fail" do
       assert_fail(:foo_bitstring_size_unit_literal, <<1::7>>)
     end
+
+    test "pass with exactly the size" do
+      assert_pass(:foo_binary_size_unit_literal, "ab")
+    end
+
+    test "fail when shorter than the size" do
+      assert_fail(:foo_binary_size_unit_literal, "a")
+      assert_fail(:foo_binary_size_unit_literal, "")
+    end
   end
 
   describe "nullary function literal" do
@@ -419,6 +575,10 @@ defmodule Ham.TypeCheckerTest do
     test "fail" do
       assert_fail(:foo_neg_integer_literal, 1)
     end
+
+    test "fail float" do
+      assert_fail(:foo_neg_integer_literal, -1.0)
+    end
   end
 
   describe "integer range literal" do
@@ -428,6 +588,32 @@ defmodule Ham.TypeCheckerTest do
 
     test "fail" do
       assert_fail(:foo_integer_range_literal, 11)
+    end
+  end
+
+  describe "negative integer range literal" do
+    test "pass" do
+      for value <- [-10, -7, -5], do: assert_pass(:foo_neg_integer_range_literal, value)
+    end
+
+    test "fail" do
+      for value <- [-11, -4, 7, -7.0], do: assert_fail(:foo_neg_integer_range_literal, value)
+    end
+  end
+
+  describe "negative to positive integer range literal" do
+    test "pass" do
+      for value <- [-5, -3, 0, 5], do: assert_pass(:foo_neg_to_pos_integer_range_literal, value)
+    end
+
+    test "fail" do
+      for value <- [-6, 6, 0.0] do
+        assert_fail(:foo_neg_to_pos_integer_range_literal, value)
+      end
+    end
+
+    test "fail shows the range" do
+      assert_fail(:foo_neg_to_pos_integer_range_literal, 6, ~r/type -5\.\.5/)
     end
   end
 
@@ -628,6 +814,44 @@ defmodule Ham.TypeCheckerTest do
         __struct__: "wrong type",
         key: "not a number"
       })
+    end
+
+    test "user type" do
+      assert_pass(:foo_map_struct_key_user_type, %{__struct__: :foo, key: 42})
+      assert_fail(:foo_map_struct_key_user_type, %{__struct__: :other, key: 42})
+      assert_fail(:foo_map_struct_key_user_type, %{__struct__: :foo, key: "not a number"})
+      assert_fail(:foo_map_struct_key_user_type, %{__struct__: 1, key: 42})
+    end
+
+    test "integer" do
+      assert_pass(:foo_map_struct_key_integer, %{__struct__: 1})
+      assert_fail(:foo_map_struct_key_integer, %{__struct__: 2})
+      assert_fail(:foo_map_struct_key_integer, %{__struct__: :foo})
+    end
+
+    test "there twice" do
+      assert_pass(:foo_map_struct_key_twice, %{__struct__: :foo, key: 42})
+      assert_fail(:foo_map_struct_key_twice, %{__struct__: :other, key: 42})
+      assert_fail(:foo_map_struct_key_twice, %{__struct__: :foo, key: "not a number"})
+      assert_fail(:foo_map_struct_key_twice, %{__struct__: 1, key: 42})
+    end
+  end
+
+  describe "map with a __struct__ that is not an atom" do
+    test "is a map like any other" do
+      assert_pass(:foo_map, %{__struct__: 1})
+      assert_pass(:foo_map_optional_key_literal, %{})
+      assert_pass(:map_type_with_underscore, %{:__struct__ => 1, "key" => 2})
+      assert_fail(:foo_map_optional_key_literal, %{__struct__: 1}, ~r/for key :__struct__/)
+      assert_fail(:foo_map_required_atom_key_literal, %{__struct__: 1, key: :ok})
+    end
+
+    test "is not a struct" do
+      assert_fail(
+        :foo_struct_literal,
+        %{__struct__: 1, foo: :bar},
+        ~r/:__struct__.*Ham.Test.Struct/
+      )
     end
   end
 
@@ -887,8 +1111,7 @@ defmodule Ham.TypeCheckerTest do
     end
 
     test "pass port" do
-      {:ok, port} = :gen_tcp.listen(0, [])
-      assert_pass(:foo_identifier, port)
+      assert_pass(:foo_identifier, hd(Port.list()))
     end
 
     test "pass reference" do
@@ -956,6 +1179,11 @@ defmodule Ham.TypeCheckerTest do
     test "fail" do
       assert_fail(:foo_list_any, "")
     end
+
+    test "improper fail" do
+      assert_fail(:foo_list_any, [], [1 | 2], ~r/Got an improper list/)
+      assert_fail(:foo_list_any, [], [1, 2 | 3], ~r/Got an improper list/)
+    end
   end
 
   describe "nonempty_list()" do
@@ -965,6 +1193,11 @@ defmodule Ham.TypeCheckerTest do
 
     test "fail empty" do
       assert_fail(:foo_nonempty_list_any, [])
+    end
+
+    test "improper fail" do
+      assert_fail(:foo_nonempty_list_any, [], [1 | 2], ~r/Got an improper list/)
+      assert_fail(:foo_nonempty_list_any, [], [1, 2 | 3], ~r/Got an improper list/)
     end
   end
 
@@ -1219,6 +1452,15 @@ defmodule Ham.TypeCheckerTest do
       )
     end
 
+    test "the argument with the most reasons is reported, or else the first" do
+      assert_pass(:two_args, [:a, [1]], :ok)
+
+      # The list has a reason for its element
+      assert_fail(:two_args, [1, [:a]], :ok, ~r/\A2nd argument value \[:a\]/)
+      assert_fail(:two_args, ["a", 1], :ok, ~r/\A1st argument value "a"/)
+      assert_fail(:two_args, [:a, [:a]], :ok, ~r/\A2nd argument value \[:a\]/)
+    end
+
     test "remote type arg pass" do
       assert_pass(:foo_remote_type_arg, [[]], :ok)
     end
@@ -1351,14 +1593,140 @@ defmodule Ham.TypeCheckerTest do
     end
   end
 
+  describe "Erlang constant expressions" do
+    test "computed range" do
+      for value <- [-8, 0, 7], do: assert_pass_erlang(:computed_range, value)
+      for value <- [-9, 8, 0.0, :a], do: assert_fail_erlang(:computed_range, value)
+    end
+
+    test "character range" do
+      for value <- [?a, ?m, ?z], do: assert_pass_erlang(:char_range, value)
+      for value <- [?A, ?{, "a"], do: assert_fail_erlang(:char_range, value)
+    end
+
+    test "computed literal" do
+      assert_pass_erlang(:computed_literal, 8)
+      for value <- [1, 3, 8.0], do: assert_fail_erlang(:computed_literal, value)
+    end
+
+    test "character literal" do
+      for value <- [?+, ?/], do: assert_pass_erlang(:char_literal, value)
+      for value <- [?-, "+"], do: assert_fail_erlang(:char_literal, value)
+    end
+
+    test "computed size" do
+      for value <- ["ab", "abc"], do: assert_pass_erlang(:computed_size, value)
+      for value <- ["", "a", <<1::20>>, 16], do: assert_fail_erlang(:computed_size, value)
+    end
+
+    test "types of OTP" do
+      assert :ok = TypeChecker.validate(:rand, :mwc59_value32, [1], 1)
+    end
+
+    defp assert_pass_erlang(function_name, value),
+      do: assert(:ok = TypeChecker.validate(:test, function_name, [], value))
+
+    defp assert_fail_erlang(function_name, value),
+      do: assert({:error, _error} = TypeChecker.validate(:test, function_name, [], value))
+  end
+
+  test "nonempty_string()" do
+    for value <- [~c"a", ~c"abc"] do
+      assert :ok = TypeChecker.validate(:test, :nonempty_string, [], value)
+    end
+
+    for value <- [~c"", "abc", 42, [:a], [-1], [?a | ?b]] do
+      assert {:error, _} = TypeChecker.validate(:test, :nonempty_string, [], value)
+    end
+  end
+
+  test "dynamic()" do
+    assert :ok = Ham.TypeEngine.match_type(:anything, {:type, 1, :dynamic, []})
+  end
+
+  test "unknown type" do
+    for type <- [{:type, 1, :unknown, []}, {:unknown, 1}] do
+      assert {:error, reasons} = Ham.TypeEngine.match_type(1, type)
+
+      assert Exception.message(%Ham.TypeMatchError{reasons: reasons}) ==
+               "Value 1 can't be checked because Ham doesn't know the type #{inspect(type)}."
+    end
+  end
+
   describe "records" do
     test "pass" do
-      assert_pass(:record_type, [], {:person, 1})
+      assert_pass(:record_type, [], {:person, "name", 1})
       assert Ham.apply(:test, :new, ["name", 180]) == {:person, "name", 180}
+      assert Ham.apply(:test, :person, []) == {:person, "name", :_}
+      assert Ham.apply(:test, :tree, []) == {:tree, 1, {:tree, 2, nil, nil}, nil}
+      assert Ham.apply(:test, :user, []) == {:user, 1, [], {:point, 0, 0, :undefined}}
+      assert Ham.apply(:test, :points, []) == [{:point, 0, 0, :undefined}]
+
+      # A field without a type accepts anything
+      assert :ok = TypeChecker.validate(:test, :point, [{:point, 1, 2, "a"}], {:point, 1, 2, {}})
     end
 
     test "fail" do
       assert_fail(:record_type, [], :ok)
+
+      for value <- [{:person, 1}, {:person, "name", 1, 2}, {:other, "name", 1}, {:person}] do
+        assert_fail(:record_type, [], value, ~r/does not match type :test.person_record\(\)/)
+      end
+    end
+
+    test "fail with the field that does not match" do
+      assert_fail(
+        :record_type,
+        [],
+        {:person, "name", :_},
+        ~r/Field height of record person with value :_ does not match field type integer\(\)/
+      )
+
+      assert {:error, error} =
+               TypeChecker.validate(:test, :user, [], {:user, 0, [], {:point, 0, 0, nil}})
+
+      assert Exception.message(error) =~ "Field id of record user with value 0"
+
+      assert {:error, error} =
+               TypeChecker.validate(
+                 :test,
+                 :user,
+                 [],
+                 {:user, 1, [{:person, "a", 1.0}], {:point, 0, 0, nil}}
+               )
+
+      assert Exception.message(error) =~ "Field height of record person with value 1.0"
+
+      # The type of `home` gives `x` the type 0
+      assert {:error, error} =
+               TypeChecker.validate(:test, :user, [], {:user, 1, [], {:point, 1, 0, nil}})
+
+      assert Exception.message(error) =~ "Field x of record point with value 1"
+
+      assert {:error, error} =
+               TypeChecker.validate(:test, :tree, [], {:tree, 1, {:tree, :a, nil, nil}, nil})
+
+      assert Exception.message(error) =~ "Field value of record tree with value :a"
+
+      assert {:error, error} =
+               TypeChecker.validate(:test, :points, [], [{:point, 0, 0, nil}, {:point, 0}])
+
+      assert Exception.message(error) =~ "Value {:point, 0} does not match type record(:point)"
+    end
+
+    test "fail when the module has no such record" do
+      record = Ham.Utils.tag_records({:type, 1, :record, [{:atom, 1, :unknown}]}, :test)
+      assert {:error, reasons} = Ham.TypeEngine.match_type({:unknown}, record)
+
+      assert Exception.message(%Ham.TypeMatchError{reasons: reasons}) ==
+               "Could not find record unknown in :test."
+    end
+
+    test "fail without the module that defines the record" do
+      record = {:type, 1, :record, [{:atom, 1, :person}]}
+
+      assert {:error, [{:unknown_type, _, _}]} =
+               Ham.TypeEngine.match_type({:person, "a", 1}, record)
     end
   end
 
