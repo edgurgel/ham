@@ -3,39 +3,58 @@ name: CI
 on: [push, pull_request]
 
 jobs:
-  format:
-    name: Format & credo
+  lint:
+    name: Format, credo & dialyzer
     runs-on: ubuntu-latest
+    env:
+      MIX_ENV: dev
     steps:
       - uses: actions/checkout@v4
 
       - name: Install OTP and Elixir
+        id: beam
         uses: erlef/setup-beam@v1
         with:
-          otp-version: 26.x
-          elixir-version: 1.16.x
+          otp-version: 28.x
+          elixir-version: 1.19.x
+
+      - name: Cache dependencies and Dialyzer's PLTs
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: lint-${{ runner.os }}-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
 
       - name: Install dependencies
         run: mix deps.get
 
       - name: Compile with --warnings-as-errors
-        run: mix compile --warnings-as-errors
+        run: mix compile --force --warnings-as-errors
 
       - name: Run "mix format"
         run: mix format --check-formatted
 
+      - name: Run "mix credo"
+        run: mix credo
+
+      - name: Run "mix dialyzer"
+        run: mix dialyzer
+
   test:
     name: Test (Elixir ${{matrix.elixir}} | Erlang/OTP ${{matrix.otp}})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - otp: 26.x
-            elixir: 1.16.x
-            coverage: true
           - otp: 27.x
-            elixir: 1.17.x
+            elixir: 1.18.x
+          - otp: 28.x
+            elixir: 1.19.x
+          - otp: 29.x
+            elixir: 1.20.x
     env:
       MIX_ENV: test
     steps:
@@ -46,6 +65,19 @@ jobs:
         with:
           otp-version: ${{matrix.otp}}
           elixir-version: ${{matrix.elixir}}
+
+      # `leanprover/lean-action` only works for Lean packages
+      - name: Install elan, which installs Lean when it's first used
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      # Lynx's Lean library takes minutes to build. It's in `deps` and doesn't depend on Elixir.
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: lean-${{ runner.os }}-${{ hashFiles('mix.lock', 'lean-toolchain') }}
 
       - name: Install dependencies
         run: mix deps.get --only test

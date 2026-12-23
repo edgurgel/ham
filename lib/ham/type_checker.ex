@@ -87,10 +87,14 @@ defmodule Ham.TypeChecker do
     end
   end
 
-  # Whether some typespec of the module matches, according to `matcher`, and for each
-  # `{behaviour, typespecs}` in `callbacks`, some of `typespecs`. Otherwise the reasons of the
-  # module's typespecs, or those of the first behaviour that has none that match.
-  defp match_all(mfa, typespecs, callbacks, matcher) do
+  # `match_all/4`, `match_some/2` and `match_call/3` are public so that the laws in `test/laws`
+  # can reach them, because Lynx only translates what a law calls.
+  @doc """
+  Whether some typespec of the module matches, according to `matcher`, and for each
+  `{behaviour, typespecs}` in `callbacks`, some of `typespecs`. Otherwise the reasons of the
+  module's typespecs, or those of the first behaviour that has none that match.
+  """
+  def match_all(mfa, typespecs, callbacks, matcher) do
     with :ok <- match_some(typespecs, matcher), do: check_callbacks(mfa, callbacks, matcher)
   end
 
@@ -106,9 +110,11 @@ defmodule Ham.TypeChecker do
     end)
   end
 
-  # Whether some typespec matches, according to `matcher`. Otherwise the reasons of the one with
-  # the most. Without typespecs there is nothing that could fail.
-  defp match_some(typespecs, matcher) when is_list(typespecs) do
+  @doc """
+  Whether some typespec matches, according to `matcher`. Otherwise the reasons of the one with
+  the most. Without typespecs there is nothing that could fail.
+  """
+  def match_some(typespecs, matcher) when is_list(typespecs) do
     typespecs
     |> Enum.reduce_while({:error, []}, fn typespec, {:error, reasons} = result ->
       case matcher.(typespec) do
@@ -129,7 +135,8 @@ defmodule Ham.TypeChecker do
     end
   end
 
-  defp match_call(args, return_value, typespec) do
+  @doc "Match the arguments and the return value of a call against a typespec."
+  def match_call(args, return_value, typespec) do
     args_result = match_args(args, typespec)
     return_value_result = match_return_value(return_value, typespec)
 
@@ -146,28 +153,36 @@ defmodule Ham.TypeChecker do
     end
   end
 
-  defp match_args([], _typespec), do: :ok
-
-  # credo:disable-for-lines:24 Credo.Check.Refactor.Nesting
+  # Typespecs are fetched by arity, so there is a type for each argument.
+  #
+  # It recurses rather than mapping over the arguments, so that it calls `match_type/2` at the same
+  # call depth as `match_return_value/2` does. Every call through a function value takes a level
+  # in the proofs, and laws that hold at one depth are simpler.
   defp match_args(args, typespec) do
-    args
-    |> Enum.zip(0..(length(args) - 1))
-    |> Enum.map(fn {arg, index} ->
-      arg_type = arg_typespec(typespec, index)
-
-      case TypeEngine.match_type(arg, arg_type) do
-        {:error, reasons} ->
-          {:error, [{:arg_type_mismatch, index, arg, arg_type} | reasons]}
-
-        :ok ->
-          :ok
-      end
-    end)
-    |> Enum.max_by(fn
-      {:error, reasons} -> length(reasons)
-      :ok -> 0
-    end)
+    {:type, _, :fun, [{:type, _, :product, arg_types}, _]} = typespec
+    match_args(args, arg_types, 0, :ok)
   end
+
+  defp match_args([arg | args], [arg_type | arg_types], index, result) do
+    result =
+      case TypeEngine.match_type(arg, arg_type) do
+        :ok ->
+          result
+
+        {:error, reasons} ->
+          most_reasons(result, [{:arg_type_mismatch, index, arg, arg_type} | reasons])
+      end
+
+    match_args(args, arg_types, index + 1, result)
+  end
+
+  defp match_args(_args, _arg_types, _index, result), do: result
+
+  defp most_reasons({:error, reasons} = result, new_reasons)
+       when length(reasons) >= length(new_reasons),
+       do: result
+
+  defp most_reasons(_result, new_reasons), do: {:error, new_reasons}
 
   defp match_return_value(return_value, typespec) do
     {:type, _, :fun, [_, return_type]} = typespec
@@ -281,10 +296,5 @@ defmodule Ham.TypeChecker do
     else
       []
     end
-  end
-
-  defp arg_typespec(function_typespec, arg_index) do
-    {:type, _, :fun, [{:type, _, :product, arg_typespecs}, _]} = function_typespec
-    Enum.at(arg_typespecs, arg_index)
   end
 end

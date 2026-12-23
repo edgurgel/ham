@@ -24,3 +24,6 @@ ham-*.tar
 
 # Ignore ElixirLS cache
 .elixir_ls
+
+# Lean sources Lynx writes when a law fails or with LYNX_DEBUG.
+/tmp/

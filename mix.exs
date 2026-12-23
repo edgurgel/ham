@@ -8,12 +8,14 @@ defmodule Ham.MixProject do
     [
       app: :ham,
       version: @version,
-      elixir: "~> 1.16",
+      elixir: "~> 1.18",
       elixirc_paths: elixirc_paths(Mix.env()),
       test_elixirc_options: [debug_info: true, tracers: [Ham.Tracer]],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       aliases: aliases(),
+      # Kept in `_build` so that CI caches it
+      dialyzer: [plt_core_path: "_build/plts"],
 
       # Docs
       name: "Ham",
@@ -36,7 +38,9 @@ defmodule Ham.MixProject do
     [
       {:credo, "~> 1.6", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.0", only: [:dev], runtime: false},
-      {:ex_doc, "~> 0.21", only: :dev, runtime: false}
+      {:ex_doc, "~> 0.21", only: :dev, runtime: false},
+      # Proves the laws in test/laws. Needs Lean, see "Development" in the README.
+      {:lynx, "~> 0.4", only: :test}
     ]
   end
 
@@ -50,7 +54,7 @@ defmodule Ham.MixProject do
       files: ["lib", "mix.exs", "LICENSE", "README.md", "CHANGELOG.md"],
       links: %{
         "GitHub" => @source_url,
-        "Mox" => "https://hex.pm/packages/ham"
+        "Hammox" => "https://github.com/msz/hammox"
       }
     ]
   end
@@ -63,6 +67,17 @@ defmodule Ham.MixProject do
         "CHANGELOG.md": [title: "Changelog"]
       ],
       main: "readme",
+      # Internals that the proofs in the README name
+      skip_code_autolink_to: [
+        "Ham.Cache",
+        "Ham.TypeChecker",
+        "Ham.TypeEngine",
+        "Ham.Utils",
+        "Ham.Utils.replace_user_types/2",
+        "Code.Typespec",
+        "Enumerable.Range",
+        "Stream.Reducers"
+      ],
       source_url: @source_url,
       source_ref: "v#{@version}",
       formatters: ["html"]

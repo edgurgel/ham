@@ -99,6 +99,8 @@ defmodule Ham.TypeEngine do
 
   def match_type(value, {:type, _, :tuple, tuple_types})
       when is_tuple(value) and tuple_size(value) == length(tuple_types) do
+    # Only lists are zipped, never ranges, which the proofs can't follow. See "Cutoffs" in the
+    # README.
     error =
       Tuple.to_list(value)
       |> Enum.zip(tuple_types)
@@ -198,9 +200,10 @@ defmodule Ham.TypeEngine do
 
   def match_type([_ | _] = value, {:type, _, :nonempty_list, [elem_typespec]})
       when is_proper_list(value) do
+    # `Enum.with_index/1` rather than zipping with a range, as with tuples
     error =
       value
-      |> Enum.zip(0..length(value))
+      |> Enum.with_index()
       |> Enum.find_value(fn {elem, index} ->
         case match_type(elem, elem_typespec) do
           {:error, reasons} ->

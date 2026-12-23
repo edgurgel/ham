@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Proofs of 58 laws about `Ham.TypeEngine`, `Ham.TypeChecker` and `Ham.Utils`, stated in Elixir in
+  `test/laws`, translated to Lean by [Lynx](https://github.com/josevalim/lynx) and checked by
+  Lean as part of `mix test`. They cover, for every input and not only for samples:
+  - which values the built-in types, literals, ranges, binaries, unions, annotated types, lists,
+    tuples, maps and structs accept,
+  - that `match_type/2` never raises and always terminates for those types, nested to any depth,
+    and returns at least one reason when it rejects a value,
+  - how a function with several typespecs, and strict mode with behaviours, accept or reject a
+    call.
+
+  See "Proofs" in the README for what is proven and what isn't.
+
+### Changed
+
+- Ham requires Elixir 1.18 or later, the first version that Lynx supports.
+
 ## v0.4.0 (2026-12-23)
 
 ### Added
